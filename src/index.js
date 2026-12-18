@@ -275,19 +275,55 @@ export default {
         status: 204,
         headers: {
           "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET, OPTIONS",
-          "Access-Control-Allow-Headers": "PAYMENT-SIGNATURE, X-PAYMENT, Content-Type",
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+          "Access-Control-Allow-Headers": "PAYMENT-SIGNATURE, X-PAYMENT, Content-Type, Accept",
           "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE",
         },
       });
     }
 
+    const url = new URL(request.url);
+    const { pathname, origin } = url;
+
+    if (pathname === "/mcp" && request.method === "POST") {
+      let body;
+      try { body = await request.json(); } catch { return jsonResp({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400); }
+      const { id = null, method, params = {} } = body || {};
+      if (method === "initialize") {
+        return jsonResp({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "edgar-lens", version: "0.1.3" } } });
+      }
+      if (method === "notifications/initialized") return new Response(null, { status: 202, headers: { "Access-Control-Allow-Origin": "*" } });
+      if (method === "tools/list") {
+        return jsonResp({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            tools: [
+              { name: "edgar_company", description: "SEC EDGAR company profile and latest 15 filings by ticker ($0.01 USDC via x402).", inputSchema: { type: "object", properties: { ticker: { type: "string" } }, required: ["ticker"] } },
+              { name: "edgar_filings", description: "Filtered SEC EDGAR filings (10-K, 10-Q, 8-K, Form 4) with archive URLs ($0.01 USDC via x402).", inputSchema: { type: "object", properties: { ticker: { type: "string" }, form: { type: "string" }, limit: { type: "integer" } }, required: ["ticker"] } },
+              { name: "edgar_facts", description: "5-year annual US-GAAP financial summary from SEC XBRL ($0.01 USDC via x402).", inputSchema: { type: "object", properties: { ticker: { type: "string" } }, required: ["ticker"] } },
+            ],
+          },
+        });
+      }
+      if (method === "tools/call") {
+        const t = params?.name;
+        const a = params?.arguments || {};
+        const ticker = encodeURIComponent(String(a.ticker || "AAPL"));
+        const target = t === "edgar_company" ? `${origin}/v1/company/${ticker}` : t === "edgar_filings" ? `${origin}/v1/filings/${ticker}?form=${encodeURIComponent(a.form || "")}&limit=${a.limit || 10}` : t === "edgar_facts" ? `${origin}/v1/facts/${ticker}` : null;
+        if (!target) return jsonResp({ jsonrpc: "2.0", id, error: { code: -32601, message: "Unknown tool" } });
+        const h = new Headers();
+        const sig = request.headers.get("PAYMENT-SIGNATURE") || request.headers.get("X-PAYMENT");
+        if (sig) h.set("PAYMENT-SIGNATURE", sig);
+        const sub = await this.fetch(new Request(target, { method: "GET", headers: h }), env);
+        return jsonResp({ jsonrpc: "2.0", id, result: { isError: sub.status >= 400, content: [{ type: "text", text: await sub.text() }] } });
+      }
+      return jsonResp({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });
+    }
+
     if (request.method !== "GET") {
       return jsonResp({ error: "method_not_allowed" }, 405);
     }
-
-    const url = new URL(request.url);
-    const { pathname, origin } = url;
 
     if (pathname === "/health") {
       return jsonResp({ ok: true, service: "edgar-lens", network: env.X402_NETWORK || "eip155:84532" });
@@ -310,7 +346,7 @@ export default {
         { "Content-Type": "application/linkset+json; charset=utf-8" }
       );
     }
-    if (pathname === "/" || pathname === "/.well-known/x402") {
+    if (pathname === "/" || pathname === "/.well-known/x402" || pathname === "/.well-known/x402.json") {
       return jsonResp(manifestDoc(origin, env));
     }
     if (pathname === "/llms.txt") {
