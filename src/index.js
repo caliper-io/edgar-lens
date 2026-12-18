@@ -122,15 +122,143 @@ function summarizeGaapFacts(companyFacts) {
   return metrics;
 }
 
+function openapiDoc(origin) {
+  const tickerParam = {
+    name: "ticker",
+    in: "path",
+    required: true,
+    description: "US public company stock ticker (e.g. AAPL, MSFT, NVDA).",
+    schema: { type: "string", example: "AAPL" },
+  };
+  const payInfo = {
+    price: { mode: "fixed", currency: "USD", amount: "0.010000" },
+    protocols: [{ x402: {} }],
+  };
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "edgar-lens",
+      version: "0.1.2",
+      description: "Structured SEC EDGAR company filings and 5-year US-GAAP financial facts over x402.",
+      "x-guidance": "Call GET /v1/company/{ticker} for entity metadata and recent filings, GET /v1/filings/{ticker}?form=8-K&limit=10 for filtered SEC filings, or GET /v1/facts/{ticker} for 5-year annual US-GAAP financials. All paid routes cost $0.01 USDC on Base.",
+      contact: { email: "caliper.io@proton.me" },
+    },
+    servers: [{ url: origin }],
+    paths: {
+      "/health": {
+        get: {
+          operationId: "health",
+          security: [],
+          summary: "Service health check",
+          responses: { "200": { description: "Healthy" } },
+        },
+      },
+      "/v1/company/{ticker}": {
+        get: {
+          operationId: "getCompanyProfile",
+          summary: "SEC EDGAR company profile and latest 15 filings",
+          tags: ["SEC EDGAR", "Finance"],
+          "x-payment-info": payInfo,
+          parameters: [tickerParam],
+          responses: {
+            "200": {
+              description: "Structured SEC entity metadata and recent filings",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ticker: { type: "string" },
+                      cik: { type: "string" },
+                      name: { type: "string" },
+                      sic: { type: "string" },
+                      filings: { type: "array", items: { type: "object" } },
+                    },
+                    required: ["ticker", "cik", "name", "filings"],
+                  },
+                },
+              },
+            },
+            "402": { description: "Payment Required (x402)" },
+          },
+        },
+      },
+      "/v1/filings/{ticker}": {
+        get: {
+          operationId: "getCompanyFilings",
+          summary: "Filtered SEC EDGAR filings (10-K, 10-Q, 8-K, Form 4) with archive URLs",
+          tags: ["SEC EDGAR", "Finance"],
+          "x-payment-info": payInfo,
+          parameters: [
+            tickerParam,
+            { name: "form", in: "query", required: false, description: "Comma-separated SEC form types (e.g. 8-K,10-K).", schema: { type: "string", example: "8-K" } },
+            { name: "limit", in: "query", required: false, description: "Max filings to return (1-50).", schema: { type: "integer", default: 10, minimum: 1, maximum: 50 } },
+          ],
+          responses: {
+            "200": {
+              description: "Filtered SEC filing list",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ticker: { type: "string" },
+                      cik: { type: "string" },
+                      form_filter: { type: "string" },
+                      filings: { type: "array", items: { type: "object" } },
+                    },
+                    required: ["ticker", "cik", "filings"],
+                  },
+                },
+              },
+            },
+            "402": { description: "Payment Required (x402)" },
+          },
+        },
+      },
+      "/v1/facts/{ticker}": {
+        get: {
+          operationId: "getGaapFacts",
+          summary: "5-year annual US-GAAP financial metrics from SEC XBRL",
+          tags: ["SEC EDGAR", "Finance"],
+          "x-payment-info": payInfo,
+          parameters: [tickerParam],
+          responses: {
+            "200": {
+              description: "5-year annual US-GAAP financial metrics",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ticker: { type: "string" },
+                      cik: { type: "string" },
+                      entity_name: { type: "string" },
+                      metrics: { type: "object" },
+                    },
+                    required: ["ticker", "cik", "metrics"],
+                  },
+                },
+              },
+            },
+            "402": { description: "Payment Required (x402)" },
+          },
+        },
+      },
+    },
+  };
+}
+
 function manifestDoc(origin, env) {
   const network = env.X402_NETWORK || "eip155:84532";
   return {
     service: "edgar-lens",
-    version: "0.1.0",
+    version: "0.1.2",
     protocol: "x402/v2",
     network,
     price_usdc: "0.01",
     payTo: env.X402_PAY_TO || null,
+    openapi: `${origin}/openapi.json`,
     disclaimer: "Public-domain SEC EDGAR data formatted as-is. Informational only; not financial or legal advice.",
     endpoints: [
       { method: "GET", path: `${origin}/v1/company/{ticker}`, price_usdc: "0.01", description: "Entity profile and latest 15 SEC filings." },
@@ -163,6 +291,24 @@ export default {
 
     if (pathname === "/health") {
       return jsonResp({ ok: true, service: "edgar-lens", network: env.X402_NETWORK || "eip155:84532" });
+    }
+    if (pathname === "/openapi.json") {
+      return jsonResp(openapiDoc(origin));
+    }
+    if (pathname === "/.well-known/api-catalog") {
+      return jsonResp(
+        {
+          linkset: [
+            {
+              anchor: origin,
+              "service-desc": [{ href: `${origin}/openapi.json`, type: "application/openapi+json" }],
+              status: [{ href: `${origin}/health`, type: "application/json" }],
+            },
+          ],
+        },
+        200,
+        { "Content-Type": "application/linkset+json; charset=utf-8" }
+      );
     }
     if (pathname === "/" || pathname === "/.well-known/x402") {
       return jsonResp(manifestDoc(origin, env));
