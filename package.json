@@ -1,15 +1,16 @@
 {
   "name": "@caliper-io/edgar-lens",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "SEC EDGAR structured filings and GAAP facts over x402",
   "type": "module",
   "license": "MIT",
   "bin": {
-    "edgar-lens-mcp": "./mcp/index.mjs"
+    "edgar-lens-mcp": "bin/edgar-lens-mcp.mjs"
   },
   "files": [
     "src/",
     "mcp/",
+    "bin/",
     "wrangler.toml",
     "README.md",
     "LICENSE"
