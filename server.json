@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.caliper-io/edgar-lens",
+  "title": "edgar-lens (SEC EDGAR over x402)",
+  "description": "SEC EDGAR structured company profiles, filings, and 5-year US-GAAP summaries over x402 ($0.01 USDC on Base).",
+  "repository": {
+    "url": "https://github.com/caliper-io/edgar-lens",
+    "source": "github"
+  },
+  "version": "0.1.2",
+  "websiteUrl": "https://edgar-lens.caliper-io.workers.dev",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@caliper-io/edgar-lens",
+      "version": "0.1.2",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
