@@ -1,0 +1,267 @@
+/**
+ * edgar-lens: SEC EDGAR structured filing and GAAP facts API gated via x402.
+ * Upstream: US federal public-domain data (data.sec.gov, 17 U.S.C. 105).
+ */
+
+import { enforceX402 } from "./x402.js";
+
+const SEC_UA = "caliper-io-edgar-lens/0.1 (caliper.io@proton.me)";
+const PRICE_ATOMIC = "10000"; // $0.01 USDC (6 decimals)
+
+const CORE_GAAP_TAGS = [
+  "Revenues",
+  "RevenueFromContractWithCustomerExcludingAssessedTax",
+  "NetIncomeLoss",
+  "Assets",
+  "Liabilities",
+  "CashAndCashEquivalentsAtCarryingValue",
+  "NetCashProvidedByUsedInOperatingActivities",
+  "CommonStockSharesOutstanding",
+];
+
+let tickerMapCache = null;
+
+function jsonResp(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "public, max-age=300",
+      "Access-Control-Allow-Origin": "*",
+      ...extraHeaders,
+    },
+  });
+}
+
+async function secFetchJson(url) {
+  const resp = await fetch(url, {
+    headers: { "User-Agent": SEC_UA, Accept: "application/json" },
+    cf: { cacheTtl: 600, cacheEverything: true },
+  });
+  if (!resp.ok) {
+    throw new Error(`SEC upstream ${resp.status} for ${url}`);
+  }
+  return resp.json();
+}
+
+async function resolveTicker(rawTicker) {
+  const ticker = rawTicker.toUpperCase().replace(/[^A-Z0-9.-]/g, "");
+  if (!ticker || ticker.length > 10) return null;
+
+  if (!tickerMapCache) {
+    const raw = await secFetchJson("https://www.sec.gov/files/company_tickers.json");
+    const map = new Map();
+    for (const key of Object.keys(raw)) {
+      const row = raw[key];
+      if (row?.ticker && row?.cik_str !== undefined) {
+        map.set(String(row.ticker).toUpperCase(), {
+          cik: String(row.cik_str).padStart(10, "0"),
+          title: row.title,
+          ticker: String(row.ticker).toUpperCase(),
+        });
+      }
+    }
+    tickerMapCache = map;
+  }
+  return tickerMapCache.get(ticker) || null;
+}
+
+function extractRecentFilings(submissions, { formFilter = "", limit = 15 } = {}) {
+  const recent = submissions?.filings?.recent;
+  if (!recent || !Array.isArray(recent.accessionNumber)) return [];
+  const cikNum = String(Number(submissions.cik));
+  const wanted = formFilter ? formFilter.toUpperCase().split(",").map((s) => s.trim()) : null;
+  const out = [];
+
+  for (let i = 0; i < recent.accessionNumber.length && out.length < limit; i++) {
+    const form = recent.form[i];
+    if (wanted && !wanted.includes(form.toUpperCase())) continue;
+    const acc = recent.accessionNumber[i];
+    const accNoDash = acc.replace(/-/g, "");
+    const primaryDoc = recent.primaryDocument?.[i] || "";
+    out.push({
+      form,
+      filing_date: recent.filingDate?.[i] || "",
+      report_date: recent.reportDate?.[i] || "",
+      accession_number: acc,
+      primary_doc_description: recent.primaryDocDescription?.[i] || "",
+      url: primaryDoc
+        ? `https://www.sec.gov/Archives/edgar/data/${cikNum}/${accNoDash}/${primaryDoc}`
+        : `https://www.sec.gov/Archives/edgar/data/${cikNum}/${accNoDash}/`,
+    });
+  }
+  return out;
+}
+
+function summarizeGaapFacts(companyFacts) {
+  const usGaap = companyFacts?.facts?.["us-gaap"] || {};
+  const metrics = {};
+  for (const tag of CORE_GAAP_TAGS) {
+    const entry = usGaap[tag];
+    if (!entry?.units) continue;
+    const unitKey = entry.units.USD ? "USD" : entry.units.shares ? "shares" : Object.keys(entry.units)[0];
+    const rows = entry.units[unitKey];
+    if (!Array.isArray(rows)) continue;
+
+    const annual = rows
+      .filter((r) => (r.form === "10-K" || r.form === "20-F") && r.val !== undefined)
+      .sort((a, b) => String(b.end || "").localeCompare(String(a.end || "")));
+    const seen = new Set();
+    const deduped = [];
+    for (const r of annual) {
+      const k = `${r.end}:${r.fy}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      deduped.push({ fy: r.fy, end: r.end, filed: r.filed, val: r.val });
+      if (deduped.length >= 5) break;
+    }
+    if (deduped.length > 0) {
+      metrics[tag] = { unit: unitKey, annual: deduped };
+    }
+  }
+  return metrics;
+}
+
+function manifestDoc(origin, env) {
+  const network = env.X402_NETWORK || "eip155:84532";
+  return {
+    service: "edgar-lens",
+    version: "0.1.0",
+    protocol: "x402/v2",
+    network,
+    price_usdc: "0.01",
+    payTo: env.X402_PAY_TO || null,
+    disclaimer: "Public-domain SEC EDGAR data formatted as-is. Informational only; not financial or legal advice.",
+    endpoints: [
+      { method: "GET", path: `${origin}/v1/company/{ticker}`, price_usdc: "0.01", description: "Entity profile and latest 15 SEC filings." },
+      { method: "GET", path: `${origin}/v1/filings/{ticker}?form=8-K&limit=10`, price_usdc: "0.01", description: "Filtered SEC filings with archive document URLs." },
+      { method: "GET", path: `${origin}/v1/facts/{ticker}`, price_usdc: "0.01", description: "5-year annual US-GAAP financial summary from SEC XBRL." },
+    ],
+  };
+}
+
+export default {
+  async fetch(request, env) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, OPTIONS",
+          "Access-Control-Allow-Headers": "PAYMENT-SIGNATURE, X-PAYMENT, Content-Type",
+          "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE",
+        },
+      });
+    }
+
+    if (request.method !== "GET") {
+      return jsonResp({ error: "method_not_allowed" }, 405);
+    }
+
+    const url = new URL(request.url);
+    const { pathname, origin } = url;
+
+    if (pathname === "/health") {
+      return jsonResp({ ok: true, service: "edgar-lens", network: env.X402_NETWORK || "eip155:84532" });
+    }
+    if (pathname === "/" || pathname === "/.well-known/x402") {
+      return jsonResp(manifestDoc(origin, env));
+    }
+    if (pathname === "/llms.txt") {
+      const m = manifestDoc(origin, env);
+      const txt = [
+        "# edgar-lens",
+        "Structured SEC EDGAR company filings and US-GAAP facts over x402 ($0.01 USDC per call).",
+        ...m.endpoints.map((e) => `- ${e.method} ${e.path} : ${e.description}`),
+        "Source: data.sec.gov (US public domain). Provided as-is; not financial advice.",
+      ].join("\n");
+      return new Response(txt + "\n", { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    }
+
+    const companyMatch = pathname.match(/^\/v1\/company\/([^/]+)$/);
+    if (companyMatch) {
+      return enforceX402(
+        request,
+        env,
+        {
+          description: "SEC EDGAR company profile and recent filings by ticker.",
+          amountAtomic: PRICE_ATOMIC,
+          outputExample: { ticker: "AAPL", cik: "0000320193", name: "Apple Inc.", filings: [] },
+        },
+        async () => {
+          const hit = await resolveTicker(companyMatch[1]);
+          if (!hit) return jsonResp({ error: "ticker_not_found" }, 404);
+          const sub = await secFetchJson(`https://data.sec.gov/submissions/CIK${hit.cik}.json`);
+          return jsonResp({
+            ticker: hit.ticker,
+            cik: hit.cik,
+            name: sub.name || hit.title,
+            sic: sub.sic || "",
+            sic_description: sub.sicDescription || "",
+            fiscal_year_end: sub.fiscalYearEnd || "",
+            state_of_incorporation: sub.stateOfIncorporation || "",
+            filings: extractRecentFilings(sub, { limit: 15 }),
+            source: "data.sec.gov",
+            disclaimer: "Informational only; not financial advice.",
+          });
+        }
+      );
+    }
+
+    const filingsMatch = pathname.match(/^\/v1\/filings\/([^/]+)$/);
+    if (filingsMatch) {
+      const form = url.searchParams.get("form") || "";
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 10), 1), 50);
+      return enforceX402(
+        request,
+        env,
+        {
+          description: "Filtered SEC EDGAR filings (e.g. 8-K, 10-K, 4) with direct archive links.",
+          amountAtomic: PRICE_ATOMIC,
+          outputExample: { ticker: "MSFT", form_filter: "8-K", filings: [] },
+        },
+        async () => {
+          const hit = await resolveTicker(filingsMatch[1]);
+          if (!hit) return jsonResp({ error: "ticker_not_found" }, 404);
+          const sub = await secFetchJson(`https://data.sec.gov/submissions/CIK${hit.cik}.json`);
+          return jsonResp({
+            ticker: hit.ticker,
+            cik: hit.cik,
+            name: sub.name || hit.title,
+            form_filter: form || "ALL",
+            filings: extractRecentFilings(sub, { formFilter: form, limit }),
+            source: "data.sec.gov",
+          });
+        }
+      );
+    }
+
+    const factsMatch = pathname.match(/^\/v1\/facts\/([^/]+)$/);
+    if (factsMatch) {
+      return enforceX402(
+        request,
+        env,
+        {
+          description: "5-year annual US-GAAP financial metrics extracted from SEC XBRL.",
+          amountAtomic: PRICE_ATOMIC,
+          outputExample: { ticker: "NVDA", cik: "0001045810", metrics: {} },
+        },
+        async () => {
+          const hit = await resolveTicker(factsMatch[1]);
+          if (!hit) return jsonResp({ error: "ticker_not_found" }, 404);
+          const facts = await secFetchJson(`https://data.sec.gov/api/xbrl/companyfacts/CIK${hit.cik}.json`);
+          return jsonResp({
+            ticker: hit.ticker,
+            cik: hit.cik,
+            entity_name: facts.entityName || hit.title,
+            metrics: summarizeGaapFacts(facts),
+            source: "data.sec.gov",
+            disclaimer: "Informational only; not financial advice.",
+          });
+        }
+      );
+    }
+
+    return jsonResp({ error: "not_found" }, 404);
+  },
+};
