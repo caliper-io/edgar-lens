@@ -299,9 +299,9 @@ export default {
           id,
           result: {
             tools: [
-              { name: "edgar_company", description: "SEC EDGAR company profile and latest 15 filings by ticker ($0.01 USDC via x402).", inputSchema: { type: "object", properties: { ticker: { type: "string" } }, required: ["ticker"] } },
-              { name: "edgar_filings", description: "Filtered SEC EDGAR filings (10-K, 10-Q, 8-K, Form 4) with archive URLs ($0.01 USDC via x402).", inputSchema: { type: "object", properties: { ticker: { type: "string" }, form: { type: "string" }, limit: { type: "integer" } }, required: ["ticker"] } },
-              { name: "edgar_facts", description: "5-year annual US-GAAP financial summary from SEC XBRL ($0.01 USDC via x402).", inputSchema: { type: "object", properties: { ticker: { type: "string" } }, required: ["ticker"] } },
+              { name: "edgar_company", description: "SEC EDGAR company profile and latest 15 filings by ticker ($0.01 USDC via x402).", annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: true }, inputSchema: { type: "object", properties: { ticker: { type: "string" } }, required: ["ticker"] } },
+              { name: "edgar_filings", description: "Filtered SEC EDGAR filings (10-K, 10-Q, 8-K, Form 4) with archive URLs ($0.01 USDC via x402).", annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: true }, inputSchema: { type: "object", properties: { ticker: { type: "string" }, form: { type: "string" }, limit: { type: "integer" } }, required: ["ticker"] } },
+              { name: "edgar_facts", description: "5-year annual US-GAAP financial summary from SEC XBRL ($0.01 USDC via x402).", annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: true }, inputSchema: { type: "object", properties: { ticker: { type: "string" } }, required: ["ticker"] } },
             ],
           },
         });
